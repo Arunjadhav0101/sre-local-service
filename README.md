@@ -149,3 +149,36 @@ docker compose down --rmi local
   Rebuild the image after editing application files: `docker compose up --build -d`.
 - **`ModuleNotFoundError: No module named 'app'` when running `pytest`**:
   Run `python -m pytest -v` from the `sre-local-service/` root directory so the project root is on `PYTHONPATH`.
+
+## Alerting & Short Runbook
+
+### What to Alert On (and Why)
+
+- **Alert**: Container health check failing (`unhealthy` state / consecutive non-200 responses from `GET /health`) **or** more than 2 container restarts within 5 minutes.
+- **Why**: With `restart: unless-stopped`, a crash loop can mask an underlying failure while intermittently dropping traffic. Alerting on health-check failures and restart spikes catches both silent hangs (process alive, unable to serve) and crash loops before users feel sustained downtime.
+
+### Runbook: Service Unhealthy or Crash-Looping
+
+1. **Check container state and restart count**:
+   ```bash
+   docker compose ps
+   docker inspect --format "RestartCount={{.RestartCount}} Status={{.State.Status}} Health={{.State.Health.Status}}" sre-local-service
+   ```
+2. **Inspect recent logs and failed health check output**:
+   ```bash
+   docker compose logs --tail=100
+   docker inspect --format "{{json .State.Health}}" sre-local-service
+   ```
+3. **Verify host resources and port availability**:
+   ```bash
+   docker stats --no-stream sre-local-service
+   ```
+4. **Mitigate**: If a bad image or config change caused the regression, roll back to the previous working commit/image tag and re-run `docker compose up --build -d`.
+
+## What I'd Change / Do Differently
+
+If taking this beyond a 60-minute local service, the main things I'd change are:
+
+1. **Split runtime and dev/test dependencies**: Right now `pytest` and `httpx` live in `requirements.txt` so everything installs cleanly with one file. Separating `requirements-dev.txt` (or using a multi-stage `Dockerfile` / `pyproject.toml`) keeps the production runtime image smaller and reduces its vulnerability surface.
+2. **Add zero-downtime updates and readiness separation**: `docker compose up --build -d` briefly interrupts traffic while recreating the single container. Adding a lightweight reverse proxy (e.g., Caddy/Traefik) or moving to Kubernetes (`kind`/Minikube) with separate `/livez` and `/readyz` probes and rolling updates would allow deploys with zero dropped requests.
+3. **Add structured JSON logging and `/metrics`**: Emitting JSON logs and Prometheus metrics (request latency, status codes) would make automated alerting and debugging straightforward.
